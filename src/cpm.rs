@@ -244,10 +244,7 @@ pub fn analyze(items: &[CpmItem]) -> CpmReport {
                     .iter()
                     .copied()
                     .filter(|&v| {
-                        in_topo[v]
-                            && !visited_cp.contains(&v)
-                            && ls[v] == es[v]
-                            && es[v] == ef[cur]
+                        in_topo[v] && !visited_cp.contains(&v) && ls[v] == es[v] && es[v] == ef[cur]
                     })
                     .max_by(|&a, &b| rem_span[a].cmp(&rem_span[b]).then_with(|| b.cmp(&a)));
                 match next {
@@ -412,7 +409,10 @@ mod tests {
         assert_eq!(rep.max_parallelism, 2);
         assert!((rep.work_span_ratio - (4.0 / 3.0)).abs() < 1e-12);
         assert_eq!(rep.critical_path, vec!["a", "b", "c"]);
-        assert_eq!(rep.redundant_edges, vec![("a".to_string(), "c".to_string())]);
+        assert_eq!(
+            rep.redundant_edges,
+            vec![("a".to_string(), "c".to_string())]
+        );
         assert!(!rep.has_cycle);
 
         let a_node = rep.nodes.iter().find(|n| n.id == "a").unwrap();

@@ -275,12 +275,10 @@ pub fn plan_waves(items: &[WorkItem], live_holds: &[LiveHold], config: &WaveConf
         // Union items with conflicting scopes.
         for i in 0..m {
             for j in (i + 1)..m {
-                let conflict = wave_items[i].scopes.iter().any(|a| {
-                    wave_items[j]
-                        .scopes
-                        .iter()
-                        .any(|b| a.conflicts_with(b))
-                });
+                let conflict = wave_items[i]
+                    .scopes
+                    .iter()
+                    .any(|a| wave_items[j].scopes.iter().any(|b| a.conflicts_with(b)));
                 if conflict {
                     dsu.union(i, j);
                 }
@@ -330,7 +328,9 @@ pub fn plan_waves(items: &[WorkItem], live_holds: &[LiveHold], config: &WaveConf
                 let mut unscoped_by_project: BTreeMap<Option<&str>, usize> = BTreeMap::new();
                 for (i, item) in wave_items.iter().enumerate() {
                     if is_unscoped(item) {
-                        unscoped_by_project.entry(item.project.as_deref()).or_insert(i);
+                        unscoped_by_project
+                            .entry(item.project.as_deref())
+                            .or_insert(i);
                     }
                 }
                 for (proj, anchor) in unscoped_by_project {
@@ -350,8 +350,12 @@ pub fn plan_waves(items: &[WorkItem], live_holds: &[LiveHold], config: &WaveConf
                 comp.sort_by(|&a, &b| {
                     let ia = wave_items[a];
                     let ib = wave_items[b];
-                    let ua = node_by_id.get(ia.id.as_str()).map_or(0, |n| n.unblock_count);
-                    let ub = node_by_id.get(ib.id.as_str()).map_or(0, |n| n.unblock_count);
+                    let ua = node_by_id
+                        .get(ia.id.as_str())
+                        .map_or(0, |n| n.unblock_count);
+                    let ub = node_by_id
+                        .get(ib.id.as_str())
+                        .map_or(0, |n| n.unblock_count);
                     ia.priority
                         .cmp(&ib.priority)
                         .then_with(|| ub.cmp(&ua))
@@ -437,10 +441,7 @@ pub fn plan_waves(items: &[WorkItem], live_holds: &[LiveHold], config: &WaveConf
                     }
                 }
                 shard_weight = shard_weight.saturating_add(item.weight.max(1));
-                if node_by_id
-                    .get(item.id.as_str())
-                    .is_some_and(|n| n.critical)
-                {
+                if node_by_id.get(item.id.as_str()).is_some_and(|n| n.critical) {
                     critical = true;
                 }
                 if item.inferred_scopes {
