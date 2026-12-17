@@ -1,0 +1,20 @@
+# Cargo build artifacts
+/target
+/debug
+Cargo.lock
+
+# Rustfmt backups and ICE traces
+**/*.rs.bk
+rustc-ice-*.txt
+
+# Mutation testing
+**/mutants.out*/
+
+# OS and editor temporary files
+*~
+.DS_Store
+.directory
+.fuse_hidden*
+.Trash-*
+.nfs*
+nohup.out

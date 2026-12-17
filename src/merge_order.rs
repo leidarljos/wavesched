@@ -1,0 +1,389 @@
+//! Tarjan strongly connected components and greedy residual-minimizing merge ordering.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Compute strongly connected components of a directed graph using iterative
+/// Tarjan's algorithm (pure `std`, stack-safe on deep graphs).
+///
+/// Nodes are indexed `0..node_count`. Out-of-range neighbors in `adj` are
+/// ignored. Each returned component is sorted ascending.
+pub fn tarjan_scc(node_count: usize, adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut index_counter = 0usize;
+    let mut indices: Vec<Option<usize>> = vec![None; node_count];
+    let mut lowlink = vec![0usize; node_count];
+    let mut on_stack = vec![false; node_count];
+    let mut tarjan_stack: Vec<usize> = Vec::new();
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut sccs: Vec<Vec<usize>> = Vec::new();
+
+    for start in 0..node_count {
+        if indices[start].is_some() {
+            continue;
+        }
+        indices[start] = Some(index_counter);
+        lowlink[start] = index_counter;
+        index_counter += 1;
+        tarjan_stack.push(start);
+        on_stack[start] = true;
+        call_stack.push((start, 0));
+
+        while let Some(&(v, edge_idx)) = call_stack.last() {
+            let neighbors: &[usize] = adj.get(v).map_or(&[], Vec::as_slice);
+            if edge_idx < neighbors.len() {
+                if let Some(top) = call_stack.last_mut() {
+                    top.1 += 1;
+                }
+                let w = neighbors[edge_idx];
+                if w >= node_count {
+                    continue;
+                }
+                match indices[w] {
+                    None => {
+                        indices[w] = Some(index_counter);
+                        lowlink[w] = index_counter;
+                        index_counter += 1;
+                        tarjan_stack.push(w);
+                        on_stack[w] = true;
+                        call_stack.push((w, 0));
+                    }
+                    Some(w_idx) if on_stack[w] => {
+                        lowlink[v] = lowlink[v].min(w_idx);
+                    }
+                    Some(_) => {}
+                }
+            } else {
+                call_stack.pop();
+                if let Some(&(parent, _)) = call_stack.last() {
+                    lowlink[parent] = lowlink[parent].min(lowlink[v]);
+                }
+                if indices[v] == Some(lowlink[v]) {
+                    let mut comp = Vec::new();
+                    while let Some(w) = tarjan_stack.pop() {
+                        on_stack[w] = false;
+                        comp.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    comp.sort_unstable();
+                    sccs.push(comp);
+                }
+            }
+        }
+    }
+
+    sccs
+}
+
+/// One candidate unit in a merge-ordering plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MergeUnit {
+    /// Unique identifier for the unit (for example a PR identifier).
+    pub id: String,
+    /// Resources this unit explicitly asks for / introduces as root entries.
+    pub asked: BTreeSet<String>,
+    /// Full set of resources this unit would build.
+    pub builds: BTreeSet<String>,
+}
+
+/// Resources a later unit no longer needs to build after an earlier step lands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct SavedWork {
+    /// Later unit whose residual build set shrinks.
+    pub unit: String,
+    /// Resources removed from that unit's residual build set, sorted ascending.
+    pub resources: Vec<String>,
+}
+
+/// One step in a planned merge order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MergeStep {
+    /// 1-based position in the merge order.
+    pub position: usize,
+    /// Unit identifier chosen at this step.
+    pub unit: String,
+    /// Direct binding predecessors in the dependency graph, sorted ascending.
+    pub after: Vec<String>,
+    /// Residual resources this unit still builds after all prior steps, sorted ascending.
+    pub builds: Vec<String>,
+    /// Downstream units whose residual build sets shrink because of this step.
+    pub saves: Vec<SavedWork>,
+    /// Human-readable explanation for why this unit was chosen next.
+    pub reason: String,
+}
+
+/// Complete merge order plan with cycle reporting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MergeOrderPlan {
+    /// Units treated as already merged, sorted and deduplicated.
+    pub merged: Vec<String>,
+    /// Planned merge steps in execution order (1-based positions).
+    pub steps: Vec<MergeStep>,
+    /// Strongly connected components of size >= 2, sorted lexicographically.
+    pub cycles: Vec<Vec<String>>,
+}
+
+/// Compute a deterministic merge order that builds shared resources once.
+///
+/// An inferred edge `A -> B` exists when a resource in `B.builds` is in
+/// `A.asked` and not in `B.asked`. Additional directed edges `(from, to)` are
+/// incorporated from `extra_edges`. Units named in `merged` seed the initially
+/// installed resource set and are omitted from `steps`. Strongly connected
+/// components of size `>= 2` are reported in `cycles`, with internal cycle
+/// edges relaxed so greedy selection proceeds by smallest residual build set,
+/// breaking ties by unit identifier.
+pub fn plan_merge_order(
+    units: &[MergeUnit],
+    extra_edges: &[(String, String)],
+    merged: &[String],
+) -> MergeOrderPlan {
+    let mut merged_ids: Vec<String> = merged.to_vec();
+    merged_ids.sort();
+    merged_ids.dedup();
+    let merged_set: BTreeSet<&str> = merged_ids.iter().map(String::as_str).collect();
+
+    let mut installed: BTreeSet<String> = BTreeSet::new();
+    for unit in units {
+        if merged_set.contains(unit.id.as_str()) {
+            installed.extend(unit.builds.iter().cloned());
+        }
+    }
+
+    let mut by_id: BTreeMap<&str, &MergeUnit> = BTreeMap::new();
+    for unit in units {
+        if !merged_set.contains(unit.id.as_str()) {
+            by_id.entry(unit.id.as_str()).or_insert(unit);
+        }
+    }
+    let active: Vec<&MergeUnit> = by_id.into_values().collect();
+    let n = active.len();
+
+    let mut idx_of: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, unit) in active.iter().enumerate() {
+        idx_of.insert(unit.id.as_str(), i);
+    }
+
+    let mut adj_sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    for (from, from_unit) in active.iter().enumerate() {
+        for (to, to_unit) in active.iter().enumerate() {
+            let reaches = from != to
+                && from_unit
+                    .asked
+                    .iter()
+                    .any(|m| to_unit.builds.contains(m) && !to_unit.asked.contains(m));
+            if reaches {
+                adj_sets[from].insert(to);
+            }
+        }
+    }
+
+    for (from_id, to_id) in extra_edges {
+        if from_id == to_id {
+            continue;
+        }
+        if let (Some(&from), Some(&to)) = (idx_of.get(from_id.as_str()), idx_of.get(to_id.as_str()))
+        {
+            adj_sets[from].insert(to);
+        }
+    }
+
+    let adj: Vec<Vec<usize>> = adj_sets
+        .into_iter()
+        .map(|targets| targets.into_iter().collect())
+        .collect();
+
+    let mut cycles: Vec<Vec<String>> = Vec::new();
+    let mut which: BTreeMap<usize, usize> = BTreeMap::new();
+    for comp in tarjan_scc(n, &adj) {
+        if comp.len() < 2 {
+            continue;
+        }
+        let cid = cycles.len();
+        let mut ids = Vec::with_capacity(comp.len());
+        for idx in comp {
+            which.insert(idx, cid);
+            ids.push(active[idx].id.clone());
+        }
+        ids.sort();
+        cycles.push(ids);
+    }
+    cycles.sort();
+
+    let mut open: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    for (from, targets) in adj.iter().enumerate() {
+        for &to in targets {
+            let inside = which
+                .get(&from)
+                .is_some_and(|cid| which.get(&to) == Some(cid));
+            if !inside {
+                open[to].insert(from);
+            }
+        }
+    }
+    let original = open.clone();
+
+    let mut remaining: BTreeSet<usize> = (0..n).collect();
+    let mut steps = Vec::with_capacity(n);
+
+    while !remaining.is_empty() {
+        let mut ready: Vec<usize> = remaining
+            .iter()
+            .copied()
+            .filter(|&u| open[u].is_empty())
+            .collect();
+        if ready.is_empty() {
+            ready.extend(remaining.iter().copied());
+        }
+        let pick = ready
+            .into_iter()
+            .min_by_key(|&u| (active[u].builds.difference(&installed).count(), u))
+            .expect("ready is non-empty");
+
+        let residual: Vec<String> = active[pick]
+            .builds
+            .difference(&installed)
+            .cloned()
+            .collect();
+        let built: BTreeSet<&str> = residual.iter().map(String::as_str).collect();
+
+        let mut saves = Vec::new();
+        for &other in &remaining {
+            if other == pick {
+                continue;
+            }
+            let resources: Vec<String> = active[other]
+                .builds
+                .difference(&installed)
+                .filter(|res| built.contains(res.as_str()))
+                .cloned()
+                .collect();
+            if !resources.is_empty() {
+                saves.push(SavedWork {
+                    unit: active[other].id.clone(),
+                    resources,
+                });
+            }
+        }
+
+        let count = residual.len();
+        let reason = if which.contains_key(&pick) {
+            format!("smallest residual build set ({count}) inside a cycle")
+        } else {
+            format!("smallest residual build set ({count})")
+        };
+
+        remaining.remove(&pick);
+        for preds in &mut open {
+            preds.remove(&pick);
+        }
+        installed.extend(residual.iter().cloned());
+
+        let after: Vec<String> = original[pick]
+            .iter()
+            .map(|&p| active[p].id.clone())
+            .collect();
+
+        steps.push(MergeStep {
+            position: steps.len() + 1,
+            unit: active[pick].id.clone(),
+            after,
+            builds: residual,
+            saves,
+            reason,
+        });
+    }
+
+    MergeOrderPlan {
+        merged: merged_ids,
+        steps,
+        cycles,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit(id: &str, builds: &[&str], asked: &[&str]) -> MergeUnit {
+        MergeUnit {
+            id: id.to_string(),
+            asked: asked.iter().map(|s| (*s).to_string()).collect(),
+            builds: builds.iter().map(|s| (*s).to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn tarjan_scc_finds_cycles_and_singletons() {
+        let adj = [vec![1, 3], vec![2], vec![1], vec![]];
+        let mut sccs = tarjan_scc(4, &adj);
+        sccs.sort();
+        assert_eq!(sccs, vec![vec![0], vec![1, 2], vec![3]]);
+    }
+
+    #[test]
+    fn chain_diamond_cycle_merged_and_extra_edges() {
+        let lib = "Lib/1.0";
+        let mid = "Mid/1.0";
+        let app = "App/2.0";
+
+        let chain = plan_merge_order(
+            &[
+                unit("1", &[lib], &[lib]),
+                unit("2", &[mid, lib], &[mid]),
+                unit("3", &[app, mid, lib], &[app]),
+            ],
+            &[],
+            &[],
+        );
+        assert!(chain.cycles.is_empty());
+        assert_eq!(chain.steps.len(), 3);
+        assert_eq!(chain.steps[0].position, 1);
+        assert_eq!(chain.steps[0].unit, "1");
+        assert_eq!(chain.steps[0].builds, vec![lib]);
+        assert_eq!(chain.steps[0].saves.len(), 2);
+        assert_eq!(chain.steps[1].after, vec!["1"]);
+        assert_eq!(chain.steps[1].builds, vec![mid]);
+        assert_eq!(chain.steps[2].after, vec!["1", "2"]);
+        assert_eq!(chain.steps[2].builds, vec![app]);
+
+        let cycle = plan_merge_order(
+            &[
+                unit("2", &[lib, mid], &[mid]),
+                unit("1", &[lib, mid], &[lib]),
+            ],
+            &[],
+            &[],
+        );
+        assert_eq!(cycle.cycles, vec![vec!["1".to_string(), "2".to_string()]]);
+        assert_eq!(cycle.steps[0].unit, "1");
+        assert!(cycle.steps[0].reason.contains("inside a cycle"));
+        assert!(cycle.steps[1].builds.is_empty());
+
+        let with_merged = plan_merge_order(
+            &[
+                unit("1", &[lib], &[lib]),
+                unit("2", &[mid, lib], &[mid]),
+                unit("3", &[app, mid, lib], &[app]),
+            ],
+            &[],
+            &["1".to_string()],
+        );
+        assert_eq!(with_merged.merged, vec!["1".to_string()]);
+        assert_eq!(with_merged.steps.len(), 2);
+        assert_eq!(with_merged.steps[0].unit, "2");
+        assert_eq!(with_merged.steps[0].builds, vec![mid]);
+
+        let forced = plan_merge_order(
+            &[unit("a", &["X/1"], &["X/1"]), unit("b", &["Y/1"], &["Y/1"])],
+            &[("b".to_string(), "a".to_string())],
+            &[],
+        );
+        assert_eq!(forced.steps[0].unit, "b");
+        assert_eq!(forced.steps[1].unit, "a");
+        assert_eq!(forced.steps[1].after, vec!["b".to_string()]);
+    }
+}

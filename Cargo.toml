@@ -1,0 +1,27 @@
+[package]
+name = "wavesched"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/leidarljos/wavesched"
+homepage = "https://leidarljos.github.io/wavesched/"
+description = "Deterministic zero-dependency wave, shard, CPM, and resource-conflict scheduler"
+readme = "README.md"
+keywords = ["scheduling", "dag", "cpm", "parallelism", "work-stealing"]
+categories = ["algorithms", "development-tools"]
+
+[features]
+default = []
+serde = ["dep:serde"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
