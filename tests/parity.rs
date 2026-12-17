@@ -157,7 +157,10 @@ fn eb_stack_shard_and_wave_parity() {
         closure("A/1", &["M/1", "A/1"]),
         closure("B/1", &["M/1", "B/1"]),
     ];
-    let order: Vec<String> = ["M/1", "A/1", "B/1"].into_iter().map(String::from).collect();
+    let order: Vec<String> = ["M/1", "A/1", "B/1"]
+        .into_iter()
+        .map(String::from)
+        .collect();
     let planned = plan_shards(&closures, &order, &one, 4, &BTreeSet::new());
     assert_eq!(planned.prelude, vec!["M/1".to_string()]);
     assert_eq!(planned.shards.len(), 2);
@@ -187,7 +190,10 @@ fn eb_stack_shard_and_wave_parity() {
         closure("B/1", &["B/1"]),
         closure("C/1", &["C/1"]),
     ];
-    let w_order: Vec<String> = ["A/1", "B/1", "C/1"].into_iter().map(String::from).collect();
+    let w_order: Vec<String> = ["A/1", "B/1", "C/1"]
+        .into_iter()
+        .map(String::from)
+        .collect();
     let weight = |m: &str| match m {
         "A/1" => 10,
         "B/1" => 6,
@@ -302,7 +308,11 @@ fn eb_stack_merge_order_parity() {
         &[],
     );
     assert_eq!(
-        diamond.steps.iter().map(|s| s.unit.as_str()).collect::<Vec<_>>(),
+        diamond
+            .steps
+            .iter()
+            .map(|s| s.unit.as_str())
+            .collect::<Vec<_>>(),
         vec!["1", "2", "3"]
     );
     assert_eq!(
@@ -326,7 +336,10 @@ fn eb_stack_merge_order_parity() {
     assert!(cycle.steps[0].after.is_empty());
     assert!(cycle.steps[0].reason.contains("inside a cycle"));
     assert_eq!(cycle.steps[0].unit, "1");
-    assert_eq!(cycle.steps[0].builds, vec![lib.to_string(), mid.to_string()]);
+    assert_eq!(
+        cycle.steps[0].builds,
+        vec![lib.to_string(), mid.to_string()]
+    );
     assert!(cycle.steps[1].builds.is_empty());
 
     let tie = plan_merge_order(
@@ -339,7 +352,10 @@ fn eb_stack_merge_order_parity() {
         &[],
     );
     assert_eq!(
-        tie.steps.iter().map(|s| s.unit.as_str()).collect::<Vec<_>>(),
+        tie.steps
+            .iter()
+            .map(|s| s.unit.as_str())
+            .collect::<Vec<_>>(),
         vec!["10", "20", "30"]
     );
 
@@ -373,10 +389,7 @@ fn eb_stack_merge_order_parity() {
             .iter()
             .map(|s| (s.unit.as_str(), s.builds.clone()))
             .collect::<Vec<_>>(),
-        vec![
-            ("2", vec![mid.to_string()]),
-            ("3", vec![app.to_string()]),
-        ]
+        vec![("2", vec![mid.to_string()]), ("3", vec![app.to_string()]),]
     );
 
     // Direct Tarjan SCC check on two disjoint cycles connected by a bridge.
@@ -414,13 +427,7 @@ fn eb_stack_capacity_parity() {
         }),
         1
     );
-    assert_eq!(
-        gpu_node.slots(&SlotDemand {
-            cpus: 0,
-            ..req
-        }),
-        0
-    );
+    assert_eq!(gpu_node.slots(&SlotDemand { cpus: 0, ..req }), 0);
     assert_eq!(effective_concurrency(8, Some(4), 1, Some(3)), 2);
     assert_eq!(effective_concurrency(0, Some(4), 0, Some(10)), 0);
 }
@@ -458,7 +465,10 @@ fn claimdag_cpm_parity() {
         rep.critical_path,
         vec!["a".to_string(), "b".to_string(), "c".to_string()]
     );
-    assert_eq!(rep.redundant_edges, vec![("a".to_string(), "c".to_string())]);
+    assert_eq!(
+        rep.redundant_edges,
+        vec![("a".to_string(), "c".to_string())]
+    );
     assert!(!rep.has_cycle);
     assert!(rep.cycle_nodes.is_empty());
 
@@ -650,7 +660,10 @@ fn realistic_multi_ticket_wave_scenario() {
                 "30cw".to_string(),
                 vec![ResourceScope::parse("crates/xait/src/**")],
             ),
-            ("v9bg".to_string(), vec![ResourceScope::parse("crates/vissue-hud")]),
+            (
+                "v9bg".to_string(),
+                vec![ResourceScope::parse("crates/vissue-hud")],
+            ),
         ],
         &[(
             "seat-x".to_string(),
@@ -707,7 +720,12 @@ fn realistic_multi_ticket_wave_scenario() {
     );
     assert_eq!(locked.waves[0].shards.len(), 4);
     assert!(locked.waves[0].shards.iter().any(|s| {
-        s.items == vec!["ey4q".to_string(), "v9bg".to_string(), "u_vissue".to_string()]
+        s.items
+            == vec![
+                "ey4q".to_string(),
+                "v9bg".to_string(),
+                "u_vissue".to_string(),
+            ]
             && s.has_unscoped
     }));
     assert!(locked.waves[0].shards.iter().any(|s| {
@@ -963,7 +981,10 @@ fn eb_stack_shard_and_wave_edge_cases_parity() {
     assert_eq!(ind_waves[0].items, vec!["A/1".to_string()]);
     assert_eq!(ind_waves[1].items, vec!["B/1".to_string()]);
 
-    let dup_items: Vec<String> = ["A/1", "B/1", "A/1"].into_iter().map(String::from).collect();
+    let dup_items: Vec<String> = ["A/1", "B/1", "A/1"]
+        .into_iter()
+        .map(String::from)
+        .collect();
     let dup_deps = dep_map(&[("B/1", &["A/1"])]);
     let dup_waves = group_into_waves(&dup_items, &dup_deps, &one);
     assert_eq!(dup_waves.len(), 3);

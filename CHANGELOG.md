@@ -2,6 +2,12 @@
 
 Versions follow semver at 0.x: a minor bump is a feature, a patch is a fix.
 
+## 0.1.1 (2026-12-17)
+
+### Fixed
+
+- Apply `rustfmt` formatting across `src/` and `tests/` for CI parity.
+
 ## 0.1.0 (2026-12-16)
 
 ### Added

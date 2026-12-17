@@ -181,7 +181,10 @@ pub fn plan_shards(
         for &i in &indices {
             shard_of[i] = shard_idx;
         }
-        let set: BTreeSet<String> = gs.iter().flat_map(|&g| group_resources[g].clone()).collect();
+        let set: BTreeSet<String> = gs
+            .iter()
+            .flat_map(|&g| group_resources[g].clone())
+            .collect();
         out.push(Shard {
             indices: line_order(&indices, items),
             resources: set.into_iter().collect(),
@@ -277,7 +280,10 @@ mod tests {
             closure("B/1", &["B/1"]),
             closure("C/1", &["C/1"]),
         ];
-        let order: Vec<String> = ["A/1", "B/1", "C/1"].into_iter().map(String::from).collect();
+        let order: Vec<String> = ["A/1", "B/1", "C/1"]
+            .into_iter()
+            .map(String::from)
+            .collect();
         let weight = |m: &str| match m {
             "A/1" => 10,
             "B/1" => 6,
