@@ -2,6 +2,12 @@
 
 Versions follow semver at 0.x: a minor bump is a feature, a patch is a fix.
 
+## 0.1.2 (2026-12-17)
+
+### Maintenance
+
+- Add `.editorconfig`, `rustfmt.toml`, `deny.toml`, and `SECURITY.md` for full repository standards compliance.
+
 ## 0.1.1 (2026-12-17)
 
 ### Fixed
