@@ -26,14 +26,14 @@ Deterministic zero-dependency wave, shard, Critical Path Method (CPM), and resou
 
 ```toml
 [dependencies]
-wavesched = "0.1"
+wavesched = "0.2"
 ```
 
 With serialization support:
 
 ```toml
 [dependencies]
-wavesched = { version = "0.1", features = ["serde"] }
+wavesched = { version = "0.2", features = ["serde"] }
 ```
 
 ## Example
