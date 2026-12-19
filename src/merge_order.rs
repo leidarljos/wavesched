@@ -168,15 +168,29 @@ pub fn plan_merge_order(
     }
 
     let mut adj_sets: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
-    for (from, from_unit) in active.iter().enumerate() {
-        for (to, to_unit) in active.iter().enumerate() {
-            let reaches = from != to
-                && from_unit
-                    .asked
-                    .iter()
-                    .any(|m| to_unit.builds.contains(m) && !to_unit.asked.contains(m));
-            if reaches {
-                adj_sets[from].insert(to);
+    let mut askers: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut dependents: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut builders: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (index, unit) in active.iter().enumerate() {
+        for resource in &unit.asked {
+            askers.entry(resource.as_str()).or_default().push(index);
+        }
+        for resource in &unit.builds {
+            builders.entry(resource.as_str()).or_default().push(index);
+            if !unit.asked.contains(resource) {
+                dependents.entry(resource.as_str()).or_default().push(index);
+            }
+        }
+    }
+    for (resource, froms) in &askers {
+        let Some(tos) = dependents.get(resource) else {
+            continue;
+        };
+        for &from in froms {
+            for &to in tos {
+                if from != to {
+                    adj_sets[from].insert(to);
+                }
             }
         }
     }
@@ -225,6 +239,12 @@ pub fn plan_merge_order(
         }
     }
     let original = open.clone();
+    let mut successors: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (to, preds) in open.iter().enumerate() {
+        for &from in preds {
+            successors[from].push(to);
+        }
+    }
 
     let mut remaining: BTreeSet<usize> = (0..n).collect();
     let mut steps = Vec::with_capacity(n);
@@ -250,11 +270,18 @@ pub fn plan_merge_order(
             .collect();
         let built: BTreeSet<&str> = residual.iter().map(String::as_str).collect();
 
-        let mut saves = Vec::new();
-        for &other in &remaining {
-            if other == pick {
-                continue;
+        let mut touched = BTreeSet::new();
+        for res in &residual {
+            if let Some(indexes) = builders.get(res.as_str()) {
+                for &other in indexes {
+                    if other != pick && remaining.contains(&other) {
+                        touched.insert(other);
+                    }
+                }
             }
+        }
+        let mut saves = Vec::new();
+        for other in touched {
             let resources: Vec<String> = active[other]
                 .builds
                 .difference(&installed)
@@ -277,8 +304,8 @@ pub fn plan_merge_order(
         };
 
         remaining.remove(&pick);
-        for preds in &mut open {
-            preds.remove(&pick);
+        for &succ in &successors[pick] {
+            open[succ].remove(&pick);
         }
         installed.extend(residual.iter().cloned());
 

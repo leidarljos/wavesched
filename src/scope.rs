@@ -5,9 +5,10 @@ use std::fmt;
 
 /// Normalized ownership scope for a path, directory prefix, glob, or symbolic key.
 ///
-/// Path scopes normalize separators (`\` to `/`), strip repeated leading `./`,
-/// collapse repeated `//`, and strip trailing `/` unless the entire path is `"/"`.
-/// Symbolic scopes contain `:` and no `/` (for example `target:gpu` or `target:*`).
+/// Path scopes normalize separators (`\` to `/`), trim whitespace around each
+/// segment, drop empty and `.` segments, and strip a trailing `/` unless the
+/// path is `"/"`. Symbolic scopes contain `:` and no `/` (for example
+/// `target:gpu` or `target:*`); whitespace around each `:` piece is removed.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(transparent))]
@@ -16,38 +17,62 @@ pub struct ResourceScope(String);
 impl ResourceScope {
     /// Normalize a raw scope string into a [`ResourceScope`].
     ///
-    /// Trims surrounding whitespace, converts `\` to `/`, collapses repeated
-    /// `//`, strips leading `./` repeatedly, and strips trailing `/` unless the
-    /// entire string is `"/"`.
+    /// Trims surrounding whitespace and converts `\` to `/`. Path scopes then
+    /// trim whitespace around each segment, drop empty segments and `.`
+    /// segments, and keep a lone `/` for the filesystem root. That removes a
+    /// leading `./`, a trailing `/`, and a current-dir segment in
+    /// `foo/./bar`. `..` segments are preserved. Symbolic scopes (a `:` and no
+    /// `/`) trim whitespace around each colon-separated piece, so
+    /// `target : gpu` becomes `target:gpu`.
     pub fn parse(raw: &str) -> Self {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return Self(String::new());
         }
 
-        let mut collapsed = String::with_capacity(trimmed.len());
-        let mut prev_slash = false;
+        let mut slashed = String::with_capacity(trimmed.len());
         for ch in trimmed.chars() {
-            let ch = if ch == '\\' { '/' } else { ch };
-            if ch == '/' {
-                if !prev_slash {
-                    collapsed.push('/');
-                    prev_slash = true;
-                }
-            } else {
-                collapsed.push(ch);
-                prev_slash = false;
-            }
+            slashed.push(if ch == '\\' { '/' } else { ch });
         }
 
-        let mut s = collapsed.as_str();
-        while let Some(rest) = s.strip_prefix("./") {
-            s = rest;
+        if slashed.contains(':') && !slashed.contains('/') {
+            let symbolic = slashed
+                .split(':')
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .join(":");
+            return Self(symbolic);
         }
-        if s.len() > 1 {
-            s = s.trim_end_matches('/');
+
+        let is_abs = slashed.starts_with('/');
+        let mut segments = Vec::new();
+        for seg in slashed.split('/') {
+            let seg = seg.trim();
+            if seg.is_empty() || seg == "." {
+                continue;
+            }
+            segments.push(seg);
         }
-        Self(s.to_string())
+
+        if segments.is_empty() {
+            return Self(if is_abs {
+                "/".to_string()
+            } else {
+                String::new()
+            });
+        }
+
+        let mut out = String::new();
+        if is_abs {
+            out.push('/');
+        }
+        for (i, seg) in segments.iter().enumerate() {
+            if i > 0 {
+                out.push('/');
+            }
+            out.push_str(seg);
+        }
+        Self(out)
     }
 
     /// Return the normalized scope string slice.
@@ -345,11 +370,64 @@ mod tests {
         );
         assert_eq!(ResourceScope::parse(".//a//b///").as_str(), "a/b");
         assert_eq!(ResourceScope::parse("./").as_str(), "");
+        assert_eq!(ResourceScope::parse(".").as_str(), "");
+        assert_eq!(ResourceScope::parse("./.").as_str(), "");
+        assert_eq!(ResourceScope::parse("/./foo/./bar/").as_str(), "/foo/bar");
+        assert_eq!(ResourceScope::parse("foo/./bar").as_str(), "foo/bar");
+        assert_eq!(ResourceScope::parse("foo/../bar").as_str(), "foo/../bar");
+        assert_eq!(
+            ResourceScope::parse("  foo/\u{00a0}/bar /baz  ").as_str(),
+            "foo/bar/baz"
+        );
+        assert_eq!(
+            ResourceScope::parse("  ./crates/文档//src/lib.rs  ").as_str(),
+            "crates/文档/src/lib.rs"
+        );
+        assert_eq!(ResourceScope::parse("target : gpu").as_str(), "target:gpu");
+        assert_eq!(ResourceScope::parse("target : *").as_str(), "target:*");
         assert_eq!(ResourceScope::from("target:gpu").to_string(), "target:gpu");
         assert_eq!(
             ResourceScope::from(String::from("./src/lib.rs")).as_str(),
             "src/lib.rs"
         );
+    }
+
+    #[test]
+    fn whitespace_dot_and_unicode_scopes_share_one_identity() {
+        let spaced = ResourceScope::parse("  crates/文档/src/ ");
+        let dotted = ResourceScope::parse("./crates/文档/./src");
+        let file = ResourceScope::parse("crates/文档/src/lib.rs");
+        let sibling = ResourceScope::parse("crates/文档2/src/lib.rs");
+        let blank = ResourceScope::parse(" \t\u{00a0} ");
+
+        assert_eq!(spaced, dotted);
+        assert!(spaced.covers(&file));
+        assert!(spaced.conflicts_with(&file));
+        assert!(!spaced.conflicts_with(&sibling));
+        assert!(!blank.conflicts_with(&blank));
+        assert!(!blank.conflicts_with(&spaced));
+        assert!(!blank.covers(&file));
+
+        let glob = ResourceScope::parse("文档/*.rs");
+        assert!(glob.covers(&ResourceScope::parse("文档/lib.rs")));
+        assert!(!glob.covers(&ResourceScope::parse("文档/sub/lib.rs")));
+        assert!(ResourceScope::parse("文档/**/*.rs")
+            .conflicts_with(&ResourceScope::parse("文档/**/lib.*")));
+        assert!(ResourceScope::parse("target : *").covers(&ResourceScope::parse("target : gpu")));
+        assert!(
+            !ResourceScope::parse("target:gpu").conflicts_with(&ResourceScope::parse("target:cpu"))
+        );
+
+        let audit = audit_touched(
+            &[ResourceScope::parse("   "), ResourceScope::parse("文档/")],
+            &[
+                ResourceScope::parse(""),
+                ResourceScope::parse("文档/a.rs"),
+                ResourceScope::parse("other/a.rs"),
+            ],
+        );
+        assert_eq!(audit.declared, vec!["文档".to_string()]);
+        assert_eq!(audit.out_of_scope, vec!["other/a.rs".to_string()]);
     }
 
     #[test]

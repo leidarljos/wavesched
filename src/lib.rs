@@ -271,19 +271,7 @@ pub fn plan_waves(items: &[WorkItem], live_holds: &[LiveHold], config: &WaveConf
 
         let m = wave_items.len();
         let mut dsu = dsu::DisjointSet::new(m);
-
-        // Union items with conflicting scopes.
-        for i in 0..m {
-            for j in (i + 1)..m {
-                let conflict = wave_items[i]
-                    .scopes
-                    .iter()
-                    .any(|a| wave_items[j].scopes.iter().any(|b| a.conflicts_with(b)));
-                if conflict {
-                    dsu.union(i, j);
-                }
-            }
-        }
+        union_scope_conflicts(&mut dsu, &wave_items);
 
         // Optional subtree grouping: siblings with the same parent, and child with parent.
         if config.group_subtrees {
@@ -382,8 +370,8 @@ pub fn plan_waves(items: &[WorkItem], live_holds: &[LiveHold], config: &WaveConf
                     .unwrap_or(0);
                 let weight = comp
                     .iter()
-                    .map(|&i| wave_items[i].weight.max(1))
-                    .fold(0u64, u64::saturating_add);
+                    .map(|&i| u128::from(wave_items[i].weight.max(1)))
+                    .fold(0u128, u128::saturating_add);
                 let first_id = wave_items[comp[0]].id.as_str();
                 WaveCluster {
                     members: comp,
@@ -407,7 +395,7 @@ pub fn plan_waves(items: &[WorkItem], live_holds: &[LiveHold], config: &WaveConf
         });
 
         let k = config.workers.max(1).min(clusters.len().max(1));
-        let mut load: Vec<(u64, usize)> = vec![(0, 0); k];
+        let mut load: Vec<(u128, usize)> = vec![(0, 0); k];
         let mut shard_buckets: Vec<Vec<usize>> = vec![Vec::new(); k];
 
         for cluster in clusters {
@@ -513,8 +501,91 @@ struct WaveCluster<'a> {
     any_critical: bool,
     min_priority: u8,
     max_unblock: usize,
-    weight: u64,
+    weight: u128,
     first_id: &'a str,
+}
+
+fn union_scope_conflicts(dsu: &mut dsu::DisjointSet, items: &[&WorkItem]) {
+    let mut path_owners: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut symbolic_owners: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut wilds = Vec::new();
+
+    for (index, item) in items.iter().enumerate() {
+        let mut wild = false;
+        for scope in &item.scopes {
+            let raw = scope.as_str();
+            if raw.is_empty() {
+                continue;
+            }
+            if raw.contains('*') {
+                wild = true;
+                continue;
+            }
+            if raw.contains(':') && !raw.contains('/') {
+                symbolic_owners.entry(raw).or_default().push(index);
+            } else {
+                path_owners.entry(raw).or_default().push(index);
+            }
+        }
+        if wild {
+            wilds.push(index);
+        }
+    }
+
+    union_exact_owners(dsu, &path_owners);
+    union_exact_owners(dsu, &symbolic_owners);
+    for (path, owners) in &path_owners {
+        let Some(&owner) = owners.first() else {
+            continue;
+        };
+        let mut cursor = parent_scope_path(path);
+        while let Some(parent) = cursor {
+            if let Some(ancestors) = path_owners.get(parent) {
+                if let Some(&ancestor) = ancestors.first() {
+                    dsu.union(owner, ancestor);
+                }
+                break;
+            }
+            cursor = parent_scope_path(parent);
+        }
+    }
+
+    for &wild in &wilds {
+        for (other, other_item) in items.iter().enumerate() {
+            if wild == other {
+                continue;
+            }
+            if scopes_conflict(&items[wild].scopes, &other_item.scopes) {
+                dsu.union(wild, other);
+            }
+        }
+    }
+}
+
+fn union_exact_owners(dsu: &mut dsu::DisjointSet, owners: &BTreeMap<&str, Vec<usize>>) {
+    for group in owners.values() {
+        if let Some(&first) = group.first() {
+            for &other in &group[1..] {
+                dsu.union(first, other);
+            }
+        }
+    }
+}
+
+fn parent_scope_path(path: &str) -> Option<&str> {
+    if path == "/" {
+        return None;
+    }
+    match path.rfind('/') {
+        Some(0) => Some("/"),
+        Some(index) => Some(&path[..index]),
+        None => None,
+    }
+}
+
+fn scopes_conflict(left: &[scope::ResourceScope], right: &[scope::ResourceScope]) -> bool {
+    left.iter()
+        .any(|lhs| right.iter().any(|rhs| lhs.conflicts_with(rhs)))
 }
 
 fn is_unscoped(item: &WorkItem) -> bool {

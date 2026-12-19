@@ -48,14 +48,17 @@ pub struct ShardPlan {
 
 /// Split `items` into at most `shards` independent shards using root-conflict
 /// grouping, shared-prelude extraction, optional `lift_set` lifting, and
-/// Longest Processing Time (LPT) packing.
+/// Longest Processing Time (LPT) packing. Load comparisons use the exact
+/// `u128` resource-weight sum so a saturated `u64` total cannot invert
+/// shard assignment. Published shard weights still saturate at `u64::MAX`.
 ///
 /// Items whose `root` is equal or appears in another item's `closure` are
 /// unioned into the same group. Any resource needed by two or more groups is
 /// extracted into `prelude` (unless lifted via `lift_set`). Resources in
 /// `lift_set` that are not any item's `root` are lifted out of shards and
 /// prelude into `lifted`. Within each shard, `indices` are topologically sorted
-/// so every item follows any item whose `root` its `closure` contains.
+/// so every item follows any item whose `root` its `closure` contains. A
+/// dependency cycle emits the lowest remaining index and then resumes.
 pub fn plan_shards(
     items: &[ClosureItem],
     order: &[String],
@@ -145,12 +148,12 @@ pub fn plan_shards(
     for set in &mut group_resources {
         set.retain(|res| !prelude_set.contains(res) && !lift.contains(res));
     }
-    let group_weight: Vec<u64> = group_resources
+    let group_weight: Vec<u128> = group_resources
         .iter()
         .map(|set| {
             set.iter()
-                .map(|res| weight(res))
-                .fold(0u64, u64::saturating_add)
+                .map(|res| u128::from(weight(res)))
+                .fold(0u128, u128::saturating_add)
         })
         .collect();
 
@@ -158,7 +161,7 @@ pub fn plan_shards(
     let mut by_weight: Vec<usize> = (0..groups).collect();
     by_weight.sort_by(|a, b| group_weight[*b].cmp(&group_weight[*a]).then(a.cmp(b)));
 
-    let mut load: Vec<(u64, usize)> = vec![(0, 0); k];
+    let mut load: Vec<(u128, usize)> = vec![(0, 0); k];
     let mut shard_groups: Vec<Vec<usize>> = vec![Vec::new(); k];
     for g in by_weight {
         let target = (0..k)
@@ -188,7 +191,7 @@ pub fn plan_shards(
         out.push(Shard {
             indices: line_order(&indices, items),
             resources: set.into_iter().collect(),
-            weight: load[s].0,
+            weight: u64::try_from(load[s].0).unwrap_or(u64::MAX),
         });
     }
 
@@ -220,20 +223,62 @@ fn order_set(set: &BTreeSet<String>, order: &[String]) -> Vec<String> {
 }
 
 fn line_order(members: &[usize], items: &[ClosureItem]) -> Vec<usize> {
-    let needs = |b: usize, a: usize| {
-        a != b
-            && items[a].root != items[b].root
-            && items[b].closure.contains(items[a].root.as_str())
-    };
-    let mut remaining: Vec<usize> = members.to_vec();
-    remaining.sort_unstable();
-    let mut out = Vec::with_capacity(remaining.len());
+    let mut root_owners: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for &index in members {
+        root_owners
+            .entry(items[index].root.as_str())
+            .or_default()
+            .push(index);
+    }
+
+    let mut indeg: BTreeMap<usize, usize> = members.iter().map(|&index| (index, 0)).collect();
+    let mut succs: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &dependent in members {
+        let own_root = items[dependent].root.as_str();
+        for res in &items[dependent].closure {
+            if res.as_str() == own_root {
+                continue;
+            }
+            let Some(owners) = root_owners.get(res.as_str()) else {
+                continue;
+            };
+            for &owner in owners {
+                if owner == dependent || items[owner].root == items[dependent].root {
+                    continue;
+                }
+                succs.entry(owner).or_default().push(dependent);
+                *indeg.get_mut(&dependent).expect("member indegree") += 1;
+            }
+        }
+    }
+
+    let mut remaining: BTreeSet<usize> = members.iter().copied().collect();
+    let mut ready: BTreeSet<usize> = indeg
+        .iter()
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(&index, _)| index)
+        .collect();
+    let mut out = Vec::with_capacity(members.len());
     while !remaining.is_empty() {
-        let pick = remaining
-            .iter()
-            .position(|&b| !remaining.iter().any(|&a| needs(b, a)))
-            .unwrap_or(0);
-        out.push(remaining.remove(pick));
+        let pick = ready
+            .pop_first()
+            .or_else(|| remaining.iter().next().copied())
+            .expect("remaining member");
+        ready.remove(&pick);
+        remaining.remove(&pick);
+        out.push(pick);
+        if let Some(children) = succs.get(&pick) {
+            for &child in children {
+                if !remaining.contains(&child) {
+                    continue;
+                }
+                let degree = indeg.get_mut(&child).expect("child indegree");
+                *degree = degree.saturating_sub(1);
+                if *degree == 0 {
+                    ready.insert(child);
+                }
+            }
+        }
     }
     out
 }

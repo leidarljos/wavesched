@@ -2,6 +2,14 @@
 
 Versions follow semver at 0.x: a minor bump is a feature, a patch is a fix.
 
+## 0.2.0 (2026-12-18)
+
+### Features
+
+- Compute exact `u128` critical-path timestamps in `cpm::analyze` and expose `CpmReport::time_overflow`, preventing `u64` saturation from shifting critical paths or hiding slacks.
+- Replace quadratic descendant `BTreeSet` unions with dense bitsets in `cpm::analyze` and add transitive reduction with bridged prerequisites plus Kahn's algorithm in `wave::plan_waves`.
+- Add `line_order` and exact `u128` LPT shard load balancing in `shard`, plus scale and edge-case tests (`tests/edge_scale.rs`).
+
 ## 0.1.3 (2026-12-18)
 
 ### Maintenance

@@ -67,6 +67,13 @@ pub struct CpmReport {
     pub has_cycle: bool,
     /// Sorted identifiers of items participating in or blocked by a cycle.
     pub cycle_nodes: Vec<String>,
+    /// Whether a published `u64` timestamp or acyclic weight sum saturated.
+    ///
+    /// Sums are computed in `u128`. Criticality, float ordering, and
+    /// [`CpmReport::critical_path`] use those exact sums; the `u64` fields
+    /// saturate at [`u64::MAX`] when this flag is set.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub time_overflow: bool,
 }
 
 /// Run deterministic Critical Path Method analysis over `items`.
@@ -74,7 +81,9 @@ pub struct CpmReport {
 /// Duplicate item IDs are deduplicated deterministically (first occurrence per
 /// sorted ID). Dependencies not present in `items` and self-loops are ignored.
 /// Dependency cycles never panic: unvisited items are reported in `cycle_nodes`
-/// and placed into a final wave after all acyclic waves.
+/// and placed into a final wave after all acyclic waves. Critical-path sums use
+/// `u128`, so a `u64` overflow sets [`CpmReport::time_overflow`] and saturates
+/// the published fields without moving the critical path.
 pub fn analyze(items: &[CpmItem]) -> CpmReport {
     let mut by_id: BTreeMap<&str, &CpmItem> = BTreeMap::new();
     for item in items {
@@ -95,6 +104,7 @@ pub fn analyze(items: &[CpmItem]) -> CpmReport {
             redundant_edges: Vec::new(),
             has_cycle: false,
             cycle_nodes: Vec::new(),
+            time_overflow: false,
         };
     }
 
@@ -162,9 +172,11 @@ pub fn analyze(items: &[CpmItem]) -> CpmReport {
         .collect();
     let has_cycle = !cycle_nodes.is_empty();
 
-    // Forward pass over acyclic nodes.
-    let mut es = vec![0u64; n];
-    let mut ef = vec![0u64; n];
+    // Forward and backward passes use exact u128 timestamps. Published u64
+    // fields saturate, and `time_overflow` records that loss.
+    let mut overflow = false;
+    let mut es = vec![0u128; n];
+    let mut ef = vec![0u128; n];
     for &u in &topo {
         let start = preds[u]
             .iter()
@@ -173,27 +185,30 @@ pub fn analyze(items: &[CpmItem]) -> CpmReport {
             .max()
             .unwrap_or(0);
         es[u] = start;
-        ef[u] = start.saturating_add(sorted[u].weight);
+        ef[u] = add_time(start, u128::from(sorted[u].weight), &mut overflow);
     }
-    let makespan = topo.iter().map(|&u| ef[u]).max().unwrap_or(0);
-    let total_work = topo
-        .iter()
-        .map(|&u| sorted[u].weight)
-        .fold(0u64, u64::saturating_add);
+    let makespan_exact = topo.iter().map(|&u| ef[u]).max().unwrap_or(0);
+    let mut total_work_exact = 0u128;
+    for &u in &topo {
+        total_work_exact = add_time(
+            total_work_exact,
+            u128::from(sorted[u].weight),
+            &mut overflow,
+        );
+    }
 
-    // Backward pass over acyclic nodes.
-    let mut lf = vec![makespan; n];
-    let mut ls = vec![makespan; n];
-    let mut rem_span = vec![0u64; n];
+    let mut lf = vec![makespan_exact; n];
+    let mut ls = vec![makespan_exact; n];
+    let mut rem_span = vec![0u128; n];
     for &u in topo.iter().rev() {
         let finish = succs[u]
             .iter()
             .filter(|&&v| in_topo[v])
             .map(|&v| ls[v])
             .min()
-            .unwrap_or(makespan);
+            .unwrap_or(makespan_exact);
         lf[u] = finish;
-        ls[u] = finish.saturating_sub(sorted[u].weight);
+        ls[u] = finish.saturating_sub(u128::from(sorted[u].weight));
 
         let best_succ = succs[u]
             .iter()
@@ -201,7 +216,7 @@ pub fn analyze(items: &[CpmItem]) -> CpmReport {
             .map(|&v| rem_span[v])
             .max()
             .unwrap_or(0);
-        rem_span[u] = sorted[u].weight.saturating_add(best_succ);
+        rem_span[u] = add_time(u128::from(sorted[u].weight), best_succ, &mut overflow);
     }
 
     // Build topological waves (plus a trailing wave for any cycle nodes).
@@ -221,9 +236,9 @@ pub fn analyze(items: &[CpmItem]) -> CpmReport {
         let cycle_wave_idx = waves.len();
         for &i in &cycle_indices {
             wave_of[i] = cycle_wave_idx;
-            es[i] = makespan;
-            ef[i] = makespan.saturating_add(sorted[i].weight);
-            ls[i] = makespan;
+            es[i] = makespan_exact;
+            ef[i] = add_time(makespan_exact, u128::from(sorted[i].weight), &mut overflow);
+            ls[i] = makespan_exact;
             lf[i] = ef[i];
         }
         waves.push(cycle_nodes.clone());
@@ -232,7 +247,7 @@ pub fn analyze(items: &[CpmItem]) -> CpmReport {
 
     // Deterministic longest critical path from a critical root to a critical sink.
     let mut critical_path = Vec::new();
-    if makespan > 0 {
+    if makespan_exact > 0 {
         let start = (0..n)
             .find(|&i| in_topo[i] && preds[i].is_empty() && es[i] == 0 && ls[i] == 0)
             .or_else(|| (0..n).find(|&i| in_topo[i] && es[i] == 0 && ls[i] == 0));
@@ -255,19 +270,7 @@ pub fn analyze(items: &[CpmItem]) -> CpmReport {
         }
     }
 
-    // Reachability for transitive dependents (`unblock_count`) and transitive reduction.
-    let mut acyclic_reachable: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
-    for &u in topo.iter().rev() {
-        let mut set = BTreeSet::new();
-        for &v in &succs[u] {
-            if in_topo[v] {
-                set.insert(v);
-                set.extend(acyclic_reachable[v].iter().copied());
-            }
-        }
-        acyclic_reachable[u] = set;
-    }
-
+    let descendants = acyclic_descendants(n, &topo, &succs, &in_topo);
     let mut redundant_edges = Vec::new();
     for (u, &visited) in in_topo.iter().enumerate() {
         if !visited {
@@ -279,7 +282,7 @@ pub fn analyze(items: &[CpmItem]) -> CpmReport {
             }
             let indirect = succs[u]
                 .iter()
-                .any(|&w| w != v && in_topo[w] && acyclic_reachable[w].contains(&v));
+                .any(|&w| w != v && in_topo[w] && descendants.contains(w, v));
             if indirect {
                 redundant_edges.push((sorted[u].id.clone(), sorted[v].id.clone()));
             }
@@ -288,50 +291,65 @@ pub fn analyze(items: &[CpmItem]) -> CpmReport {
     redundant_edges.sort();
 
     let unblock_counts: Vec<usize> = if !has_cycle {
-        acyclic_reachable.iter().map(BTreeSet::len).collect()
+        (0..n).map(|i| descendants.count(i)).collect()
     } else {
-        (0..n).map(|start| count_reachable(start, &succs)).collect()
+        let mut seen = vec![0u32; n];
+        (0..n)
+            .map(|start| {
+                let stamp = u32::try_from(start).unwrap_or(0).saturating_add(1);
+                if stamp == 1 {
+                    seen.fill(0);
+                }
+                count_reachable(start, &succs, &mut seen, stamp)
+            })
+            .collect()
     };
 
-    let mut nodes: Vec<CpmNode> = (0..n)
-        .map(|i| {
-            let (total_float, free_float, critical) = if in_topo[i] {
-                let tf = ls[i].saturating_sub(es[i]);
-                let ff = succs[i]
-                    .iter()
-                    .filter(|&&v| in_topo[v])
-                    .map(|&v| es[v].saturating_sub(ef[i]))
-                    .min()
-                    .unwrap_or_else(|| makespan.saturating_sub(ef[i]));
-                (tf, ff, makespan > 0 && tf == 0)
-            } else {
-                (0, 0, false)
-            };
-            CpmNode {
-                id: sorted[i].id.clone(),
-                weight: sorted[i].weight,
-                es: es[i],
-                ef: ef[i],
-                ls: ls[i],
-                lf: lf[i],
-                total_float,
-                free_float,
-                critical,
-                wave: wave_of[i],
-                unblock_count: unblock_counts[i],
-            }
+    let mut exact_tf = vec![0u128; n];
+    let mut exact_ff = vec![0u128; n];
+    let mut critical = vec![false; n];
+    for i in 0..n {
+        if in_topo[i] {
+            exact_tf[i] = ls[i].saturating_sub(es[i]);
+            exact_ff[i] = succs[i]
+                .iter()
+                .filter(|&&v| in_topo[v])
+                .map(|&v| es[v].saturating_sub(ef[i]))
+                .min()
+                .unwrap_or_else(|| makespan_exact.saturating_sub(ef[i]));
+            critical[i] = makespan_exact > 0 && exact_tf[i] == 0;
+        }
+    }
+
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        wave_of[a]
+            .cmp(&wave_of[b])
+            .then_with(|| exact_tf[a].cmp(&exact_tf[b]))
+            .then_with(|| sorted[a].id.cmp(&sorted[b].id))
+    });
+
+    let nodes = order
+        .into_iter()
+        .map(|i| CpmNode {
+            id: sorted[i].id.clone(),
+            weight: sorted[i].weight,
+            es: publish_u64(es[i], &mut overflow),
+            ef: publish_u64(ef[i], &mut overflow),
+            ls: publish_u64(ls[i], &mut overflow),
+            lf: publish_u64(lf[i], &mut overflow),
+            total_float: publish_u64(exact_tf[i], &mut overflow),
+            free_float: publish_u64(exact_ff[i], &mut overflow),
+            critical: critical[i],
+            wave: wave_of[i],
+            unblock_count: unblock_counts[i],
         })
         .collect();
 
-    nodes.sort_by(|a, b| {
-        a.wave
-            .cmp(&b.wave)
-            .then_with(|| a.total_float.cmp(&b.total_float))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-
-    let work_span_ratio = if makespan > 0 {
-        total_work as f64 / makespan as f64
+    let makespan = publish_u64(makespan_exact, &mut overflow);
+    let total_work = publish_u64(total_work_exact, &mut overflow);
+    let work_span_ratio = if makespan_exact > 0 {
+        (total_work_exact as f64) / (makespan_exact as f64)
     } else {
         0.0
     };
@@ -347,25 +365,122 @@ pub fn analyze(items: &[CpmItem]) -> CpmReport {
         redundant_edges,
         has_cycle,
         cycle_nodes,
+        time_overflow: overflow,
     }
 }
 
-fn count_reachable(start: usize, succs: &[Vec<usize>]) -> usize {
-    let mut visited = BTreeSet::new();
+fn add_time(left: u128, right: u128, overflow: &mut bool) -> u128 {
+    match left.checked_add(right) {
+        Some(sum) => sum,
+        None => {
+            *overflow = true;
+            u128::MAX
+        }
+    }
+}
+
+fn publish_u64(value: u128, overflow: &mut bool) -> u64 {
+    if value > u128::from(u64::MAX) {
+        *overflow = true;
+        u64::MAX
+    } else {
+        u64::try_from(value).unwrap_or(u64::MAX)
+    }
+}
+
+struct BitRows {
+    words: usize,
+    data: Vec<u64>,
+}
+
+impl BitRows {
+    fn new(n: usize) -> Self {
+        let words = n.div_ceil(64);
+        Self {
+            words,
+            data: vec![0; n.saturating_mul(words)],
+        }
+    }
+
+    fn set(&mut self, row: usize, bit: usize) {
+        let index = row * self.words + bit / 64;
+        self.data[index] |= 1u64 << (bit % 64);
+    }
+
+    fn or_row(&mut self, dst: usize, src: usize) {
+        let words = self.words;
+        if words == 0 || dst == src {
+            return;
+        }
+        if dst < src {
+            let (left, right) = self.data.split_at_mut(src * words);
+            let from = &right[..words];
+            let into = &mut left[dst * words..dst * words + words];
+            for (slot, add) in into.iter_mut().zip(from.iter()) {
+                *slot |= *add;
+            }
+        } else {
+            let (left, right) = self.data.split_at_mut(dst * words);
+            let from = &left[src * words..src * words + words];
+            let into = &mut right[..words];
+            for (slot, add) in into.iter_mut().zip(from.iter()) {
+                *slot |= *add;
+            }
+        }
+    }
+
+    fn contains(&self, row: usize, bit: usize) -> bool {
+        let index = row * self.words + bit / 64;
+        self.data[index] & (1u64 << (bit % 64)) != 0
+    }
+
+    fn count(&self, row: usize) -> usize {
+        let start = row * self.words;
+        self.data[start..start + self.words]
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum()
+    }
+}
+
+fn acyclic_descendants(
+    n: usize,
+    topo: &[usize],
+    succs: &[Vec<usize>],
+    in_topo: &[bool],
+) -> BitRows {
+    let mut rows = BitRows::new(n);
+    for &u in topo.iter().rev() {
+        for &v in &succs[u] {
+            if in_topo[v] {
+                rows.set(u, v);
+                rows.or_row(u, v);
+            }
+        }
+    }
+    rows
+}
+
+fn count_reachable(start: usize, succs: &[Vec<usize>], seen: &mut [u32], stamp: u32) -> usize {
     let mut stack = Vec::new();
+    let mut count = 0usize;
     for &v in &succs[start] {
-        if v != start && visited.insert(v) {
+        if v != start && seen[v] != stamp {
+            seen[v] = stamp;
             stack.push(v);
+            count += 1;
         }
     }
     while let Some(cur) = stack.pop() {
         for &next in &succs[cur] {
-            if next != start && visited.insert(next) {
+            if next != start && seen[next] != stamp {
+                seen[next] = stamp;
                 stack.push(next);
+                count += 1;
             }
         }
     }
-    visited.len()
+    count
 }
 
 #[cfg(test)]
@@ -481,5 +596,33 @@ mod tests {
                 vec!["x".to_string(), "y".to_string()],
             ]
         );
+        assert!(!rep.time_overflow);
+    }
+
+    #[test]
+    fn saturated_u64_sums_keep_the_true_critical_path() {
+        let items = [
+            item("a", u64::MAX, &[]),
+            item("b", u64::MAX, &["a"]),
+            item("c", 1, &[]),
+        ];
+        let rep = analyze(&items);
+        assert!(rep.time_overflow);
+        assert!(!rep.has_cycle);
+        assert_eq!(rep.makespan, u64::MAX);
+        assert_eq!(rep.total_work, u64::MAX);
+        assert_eq!(rep.critical_path, vec!["a".to_string(), "b".to_string()]);
+        assert!(rep.nodes.iter().find(|n| n.id == "a").unwrap().critical);
+        assert!(rep.nodes.iter().find(|n| n.id == "b").unwrap().critical);
+        let off = rep.nodes.iter().find(|n| n.id == "c").unwrap();
+        assert!(!off.critical);
+        assert_eq!(off.es, 0);
+        assert_eq!(off.ef, 1);
+
+        let single = analyze(&[item("only", u64::MAX, &["only"])]);
+        assert!(!single.time_overflow);
+        assert!(!single.has_cycle);
+        assert_eq!(single.makespan, u64::MAX);
+        assert_eq!(single.critical_path, vec!["only".to_string()]);
     }
 }

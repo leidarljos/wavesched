@@ -19,11 +19,15 @@ pub struct DepWave {
 /// Partition an ordered list of items into topological dependency waves.
 ///
 /// `direct_deps` maps each item identifier to its direct prerequisite
-/// identifiers. Transitive dependencies through items outside `items` are
-/// preserved so `B` is placed in a later wave than `A` whenever `B -> ... -> A`.
-/// Duplicate entries for the same identifier keep their original list order in
-/// separate waves. Any dependency cycle falls back safely to single-item waves
-/// in input order.
+/// identifiers. A path through identifiers that are not in `items` still
+/// orders the two endpoints. Duplicate entries for the same identifier keep
+/// their original list order in separate waves, unless that identifier can
+/// reach itself and the duplicates collapse into a cycle. Any dependency
+/// cycle falls back safely to single-item waves in input order.
+///
+/// Scheduling edges are the direct (and externally bridged) prerequisites,
+/// not the full transitive closure, so a sparse chain stays linear in the
+/// number of items and dependency edges.
 pub fn group_into_waves(
     items: &[String],
     direct_deps: &BTreeMap<String, BTreeSet<String>>,
@@ -34,22 +38,44 @@ pub fn group_into_waves(
         return Vec::new();
     }
 
-    let reachable_cache = build_reachable_cache(items.iter().map(String::as_str), direct_deps);
+    let mut positions: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, id) in items.iter().enumerate() {
+        positions.entry(id.as_str()).or_default().push(i);
+    }
+    let anchors: BTreeSet<&str> = positions.keys().copied().collect();
+    let prereqs = bridged_prereqs(&anchors, direct_deps);
 
     let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut in_degree: Vec<usize> = vec![0; n];
-    for (i, item_i) in items.iter().enumerate() {
-        let reach = &reachable_cache[item_i.as_str()];
-        for (j, item_j) in items.iter().enumerate() {
-            if i == j {
-                continue;
+    let mut in_degree = vec![0usize; n];
+    for (i, id) in items.iter().enumerate() {
+        let mut preds = BTreeSet::new();
+        if let Some(ids) = prereqs.get(id.as_str()) {
+            for pred_id in ids {
+                if let Some(occs) = positions.get(pred_id) {
+                    for &j in occs {
+                        if j != i {
+                            preds.insert(j);
+                        }
+                    }
+                }
             }
-            let same_item_earlier = item_i == item_j && j < i;
-            let depends_on_j = reach.contains(item_j.as_str());
-            if same_item_earlier || depends_on_j {
-                dependents[j].push(i);
-                in_degree[i] += 1;
+        }
+        let self_reachable = prereqs
+            .get(id.as_str())
+            .is_some_and(|ids| ids.contains(id.as_str()));
+        if let Some(occs) = positions.get(id.as_str()) {
+            let pos = occs.binary_search(&i).expect("index recorded for item");
+            if self_reachable {
+                if occs.len() > 1 {
+                    preds.insert(occs[(pos + 1) % occs.len()]);
+                }
+            } else if pos > 0 {
+                preds.insert(occs[pos - 1]);
             }
+        }
+        in_degree[i] = preds.len();
+        for j in preds {
+            dependents[j].push(i);
         }
     }
 
@@ -111,14 +137,17 @@ pub fn merge_orders(
         .iter()
         .map(|order| order.iter().map(String::as_str).collect())
         .collect();
-    let reachable_cache = if direct_deps.is_empty() {
-        BTreeMap::new()
+    let reach = if direct_deps.is_empty() {
+        None
     } else {
-        build_reachable_cache(
-            orders.iter().flat_map(|o| o.iter().map(String::as_str)),
+        Some(AnchorReach::build(
+            orders
+                .iter()
+                .flat_map(|order| order.iter().map(String::as_str)),
             direct_deps,
-        )
+        ))
     };
+    let mut unplaced = reach.as_ref().map(AnchorReach::full_mask);
 
     let mut placed: BTreeSet<&str> = BTreeSet::new();
     let mut out = Vec::new();
@@ -130,11 +159,6 @@ pub fn merge_orders(
         let Some(&first) = heads.first() else {
             break;
         };
-        let remaining_set: BTreeSet<&str> = if direct_deps.is_empty() {
-            BTreeSet::new()
-        } else {
-            rest.iter().flat_map(|o| o.iter().copied()).collect()
-        };
         let free = |item: &str| {
             let not_behind = rest
                 .iter()
@@ -142,40 +166,243 @@ pub fn merge_orders(
             if !not_behind {
                 return false;
             }
-            if direct_deps.is_empty() {
-                return true;
+            match (&reach, &unplaced) {
+                (Some(reach), Some(mask)) => reach.allows(item, mask),
+                _ => true,
             }
-            reachable_cache.get(item).is_none_or(|deps| {
-                deps.iter()
-                    .all(|dep| *dep == item || !remaining_set.contains(dep))
-            })
         };
         let pick = heads.iter().copied().find(|m| free(m)).unwrap_or(first);
         placed.insert(pick);
+        if let (Some(reach), Some(mask)) = (&reach, unplaced.as_mut()) {
+            reach.clear_bit(pick, mask);
+        }
         out.push(pick.to_string());
     }
     out
 }
 
-fn build_reachable_cache<'a>(
-    items: impl IntoIterator<Item = &'a str>,
+/// Prerequisites in `anchors` reached by walking through non-anchor nodes only.
+///
+/// Stopping at the first anchor keeps the wave graph sparse. Self-ids are
+/// included when an anchor can reach itself.
+fn bridged_prereqs<'a>(
+    anchors: &BTreeSet<&'a str>,
     direct_deps: &'a BTreeMap<String, BTreeSet<String>>,
 ) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
-    let mut cache: BTreeMap<&'a str, BTreeSet<&'a str>> = BTreeMap::new();
-    for item in items {
-        if cache.contains_key(item) {
+    let mut out = BTreeMap::new();
+    for &item in anchors {
+        let mut found = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut stack = Vec::new();
+        if let Some(deps) = direct_deps.get(item) {
+            stack.extend(deps.iter().map(String::as_str));
+        }
+        while let Some(cur) = stack.pop() {
+            if !seen.insert(cur) {
+                continue;
+            }
+            if anchors.contains(cur) {
+                found.insert(cur);
+                continue;
+            }
+            if let Some(nexts) = direct_deps.get(cur) {
+                for dep in nexts {
+                    if !seen.contains(dep.as_str()) {
+                        stack.push(dep.as_str());
+                    }
+                }
+            }
+        }
+        out.insert(item, found);
+    }
+    out
+}
+
+struct AnchorReach<'a> {
+    anchors: Vec<&'a str>,
+    bit_of: BTreeMap<&'a str, usize>,
+    words: usize,
+    rows: Vec<u64>,
+}
+
+impl<'a> AnchorReach<'a> {
+    fn build(
+        ids: impl IntoIterator<Item = &'a str>,
+        direct_deps: &'a BTreeMap<String, BTreeSet<String>>,
+    ) -> Self {
+        let anchors: Vec<&str> = ids
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let bit_of = anchors
+            .iter()
+            .enumerate()
+            .map(|(bit, id)| (*id, bit))
+            .collect::<BTreeMap<_, _>>();
+        let words = anchors.len().div_ceil(64);
+        let rows = dag_anchor_rows(&anchors, &bit_of, direct_deps)
+            .unwrap_or_else(|| slow_anchor_rows(&anchors, &bit_of, direct_deps));
+        Self {
+            anchors,
+            bit_of,
+            words,
+            rows,
+        }
+    }
+
+    fn full_mask(&self) -> Vec<u64> {
+        if self.anchors.is_empty() {
+            return Vec::new();
+        }
+        let mut mask = vec![u64::MAX; self.words];
+        let tail = self.anchors.len() % 64;
+        if tail != 0 {
+            let last = self.words - 1;
+            mask[last] = (1u64 << tail) - 1;
+        }
+        mask
+    }
+
+    fn allows(&self, item: &str, unplaced: &[u64]) -> bool {
+        let Some(&bit) = self.bit_of.get(item) else {
+            return true;
+        };
+        let start = bit * self.words;
+        for (word, unplaced_word) in unplaced.iter().enumerate() {
+            let mut hit = self.rows[start + word] & unplaced_word;
+            if bit / 64 == word {
+                hit &= !(1u64 << (bit % 64));
+            }
+            if hit != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn clear_bit(&self, item: &str, unplaced: &mut [u64]) {
+        if let Some(&bit) = self.bit_of.get(item) {
+            let word = bit / 64;
+            unplaced[word] &= !(1u64 << (bit % 64));
+        }
+    }
+}
+
+fn dag_anchor_rows<'a>(
+    anchors: &[&'a str],
+    bit_of: &BTreeMap<&'a str, usize>,
+    direct_deps: &'a BTreeMap<String, BTreeSet<String>>,
+) -> Option<Vec<u64>> {
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<&str> = anchors.to_vec();
+    while let Some(cur) = stack.pop() {
+        if !seen.insert(cur) {
             continue;
         }
-        let mut visited: BTreeSet<&'a str> = BTreeSet::new();
-        let mut stack: Vec<&'a str> = Vec::new();
-        if let Some(deps) = direct_deps.get(item) {
+        if let Some(deps) = direct_deps.get(cur) {
+            stack.extend(deps.iter().map(String::as_str));
+        }
+    }
+    let nodes: Vec<&str> = seen.into_iter().collect();
+    let node_of: BTreeMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(idx, id)| (*id, idx))
+        .collect();
+    let n = nodes.len();
+    let mut indeg = vec![0usize; n];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (u, id) in nodes.iter().enumerate() {
+        if let Some(deps) = direct_deps.get(*id) {
             for dep in deps {
-                stack.push(dep.as_str());
+                let v = node_of[dep.as_str()];
+                indeg[u] += 1;
+                dependents[v].push(u);
             }
+        }
+    }
+
+    let words = anchors.len().div_ceil(64);
+    let mut bits = vec![0u64; n.saturating_mul(words)];
+    let mut ready: Vec<usize> = indeg
+        .iter()
+        .enumerate()
+        .filter(|(_, deg)| **deg == 0)
+        .map(|(idx, _)| idx)
+        .collect();
+    let mut processed = 0usize;
+    while let Some(u) = ready.pop() {
+        processed += 1;
+        if let Some(deps) = direct_deps.get(nodes[u]) {
+            for dep in deps {
+                let v = node_of[dep.as_str()];
+                if let Some(&bit) = bit_of.get(dep.as_str()) {
+                    bits[u * words + bit / 64] |= 1u64 << (bit % 64);
+                }
+                or_bit_row(&mut bits, u, v, words);
+            }
+        }
+        for &parent in &dependents[u] {
+            indeg[parent] -= 1;
+            if indeg[parent] == 0 {
+                ready.push(parent);
+            }
+        }
+    }
+    if processed != n {
+        return None;
+    }
+
+    let mut rows = vec![0u64; anchors.len().saturating_mul(words)];
+    for (bit, id) in anchors.iter().enumerate() {
+        let node = node_of[id];
+        rows[bit * words..(bit + 1) * words]
+            .copy_from_slice(&bits[node * words..(node + 1) * words]);
+    }
+    Some(rows)
+}
+
+fn or_bit_row(bits: &mut [u64], dst: usize, src: usize, words: usize) {
+    if words == 0 || dst == src {
+        return;
+    }
+    if dst < src {
+        let (left, right) = bits.split_at_mut(src * words);
+        let from = &right[..words];
+        let into = &mut left[dst * words..dst * words + words];
+        for (slot, add) in into.iter_mut().zip(from.iter()) {
+            *slot |= *add;
+        }
+    } else {
+        let (left, right) = bits.split_at_mut(dst * words);
+        let from = &left[src * words..src * words + words];
+        let into = &mut right[..words];
+        for (slot, add) in into.iter_mut().zip(from.iter()) {
+            *slot |= *add;
+        }
+    }
+}
+
+fn slow_anchor_rows<'a>(
+    anchors: &[&'a str],
+    bit_of: &BTreeMap<&'a str, usize>,
+    direct_deps: &'a BTreeMap<String, BTreeSet<String>>,
+) -> Vec<u64> {
+    let words = anchors.len().div_ceil(64);
+    let mut rows = vec![0u64; anchors.len().saturating_mul(words)];
+    for (bit, start) in anchors.iter().enumerate() {
+        let mut visited = BTreeSet::new();
+        let mut stack = Vec::new();
+        if let Some(deps) = direct_deps.get(*start) {
+            stack.extend(deps.iter().map(String::as_str));
         }
         while let Some(cur) = stack.pop() {
             if !visited.insert(cur) {
                 continue;
+            }
+            if let Some(&reached) = bit_of.get(cur) {
+                rows[bit * words + reached / 64] |= 1u64 << (reached % 64);
             }
             if let Some(nexts) = direct_deps.get(cur) {
                 for dep in nexts {
@@ -185,9 +412,8 @@ fn build_reachable_cache<'a>(
                 }
             }
         }
-        cache.insert(item, visited);
     }
-    cache
+    rows
 }
 
 #[cfg(test)]
