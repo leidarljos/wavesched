@@ -2,6 +2,14 @@
 
 Versions follow semver at 0.x: a minor bump is a feature, a patch is a fix.
 
+## 0.1.3 (2026-12-18)
+
+### Maintenance
+
+- Add `CITATION.cff`, `clippy.toml`, and `.github/dependabot.yml` for full repository standards compliance.
+- Harden GitHub Actions workflows with `actions/checkout` v7.0.1 SHA pins and `persist-credentials: false`.
+- Drop `--locked` from `publish.yml` (`wavesched` is a library crate with `Cargo.lock` gitignored).
+
 ## 0.1.2 (2026-12-17)
 
 ### Maintenance
