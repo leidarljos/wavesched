@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use wavesched::capacity::{effective_concurrency, NodeResources, SlotDemand};
 use wavesched::cpm::{analyze, CpmItem};
 use wavesched::fence::{fence_scopes, plan_batches, ActiveSet, CandidateSet};
-use wavesched::merge_order::{plan_merge_order, tarjan_scc, MergeUnit};
+use wavesched::merge_order::{
+    plan_merge_order, plan_merge_order_with, tarjan_scc, MergeUnit, TieBreak,
+};
 use wavesched::scope::{audit_touched, colliding_scopes, ResourceScope};
 use wavesched::shard::{plan_shards, ClosureItem};
 use wavesched::wave::{group_into_waves, merge_orders};
@@ -1026,6 +1028,73 @@ fn eb_stack_shard_and_wave_edge_cases_parity() {
     assert_eq!(
         merge_orders(&conflict_orders, &BTreeMap::new()),
         vec!["A/1".to_string(), "B/1".to_string()]
+    );
+}
+
+#[test]
+fn input_order_ranks_numbered_units_by_number() {
+    let numbers = [2u64, 9, 10, 11, 100, 101];
+    let id = |n: u64| n.to_string();
+    let ids = |list: &[u64]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    // 2 provides `base` to 9, 10 and 100. 9 and 10 need each other, and so do
+    // 11 and 101. 100 waits for 2, 9 and 10.
+    let units: Vec<MergeUnit> = numbers
+        .iter()
+        .map(|&n| {
+            let own = format!("own-{n}");
+            let mut builds = vec![own.as_str()];
+            if matches!(n, 2 | 9 | 10 | 100) {
+                builds.push("base");
+            }
+            let asked: &[&str] = if n == 2 { &["base"] } else { &[] };
+            merge_unit(&id(n), &builds, asked)
+        })
+        .collect();
+    let edges: Vec<(String, String)> =
+        [(9, 10), (10, 9), (9, 100), (10, 100), (11, 101), (101, 11)]
+            .into_iter()
+            .map(|(a, b)| (id(a), id(b)))
+            .collect();
+
+    let by_number = plan_merge_order_with(&units, &edges, &[], TieBreak::InputOrder);
+    let order = |plan: &wavesched::merge_order::MergeOrderPlan| {
+        plan.steps
+            .iter()
+            .map(|step| step.unit.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&by_number), ids(&[11, 101, 2, 9, 10, 100]));
+    assert_eq!(by_number.cycles, vec![ids(&[9, 10]), ids(&[11, 101])]);
+    assert_eq!(by_number.steps[5].after, ids(&[2, 9, 10]));
+    let saves: Vec<&str> = by_number.steps[2]
+        .saves
+        .iter()
+        .map(|saved| saved.unit.as_str())
+        .collect();
+    assert_eq!(saves, ["9", "10", "100"]);
+
+    let by_text = plan_merge_order_with(&units, &edges, &[], TieBreak::Id);
+    assert_eq!(by_text, plan_merge_order(&units, &edges, &[]));
+    assert_eq!(by_text.cycles, vec![ids(&[10, 9]), ids(&[101, 11])]);
+    assert_eq!(order(&by_text), ids(&[101, 11, 2, 10, 9, 100]));
+}
+
+#[test]
+fn input_order_lists_merged_units_and_counts_a_repeated_id_once() {
+    let units = [
+        merge_unit("9", &["a"], &[]),
+        merge_unit("10", &["b"], &[]),
+        merge_unit("11", &["a", "b", "c"], &[]),
+        merge_unit("11", &["z"], &[]),
+    ];
+    let merged = ["8", "10", "9", "10", "12"].map(String::from);
+    let plan = plan_merge_order_with(&units, &[], &merged, TieBreak::InputOrder);
+    assert_eq!(plan.merged, ["9", "10", "12", "8"]);
+    assert_eq!(plan.steps.len(), 1);
+    assert_eq!(plan.steps[0].builds, ["c"]);
+    assert_eq!(
+        plan_merge_order(&units, &[], &merged).merged,
+        ["10", "12", "8", "9"]
     );
 }
 

@@ -75,6 +75,22 @@ pub fn tarjan_scc(node_count: usize, adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
     sccs
 }
 
+/// How [`plan_merge_order_with`] ranks two units when nothing else tells them apart.
+///
+/// The same ranking orders every list of units in the plan: `after`, `saves`,
+/// `cycles` and `merged`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum TieBreak {
+    /// Compare identifiers as text, so `"10"` comes before `"9"`.
+    #[default]
+    Id,
+    /// Keep the order of the input slice. Sort the units first to rank them by
+    /// a key that text comparison gets wrong, such as a number.
+    InputOrder,
+}
+
 /// One candidate unit in a merge-ordering plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -105,7 +121,7 @@ pub struct MergeStep {
     pub position: usize,
     /// Unit identifier chosen at this step.
     pub unit: String,
-    /// Direct binding predecessors in the dependency graph, sorted ascending.
+    /// Direct binding predecessors in the dependency graph, in [`TieBreak`] order.
     pub after: Vec<String>,
     /// Residual resources this unit still builds after all prior steps, sorted ascending.
     pub builds: Vec<String>,
@@ -119,11 +135,11 @@ pub struct MergeStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct MergeOrderPlan {
-    /// Units treated as already merged, sorted and deduplicated.
+    /// Units treated as already merged, in [`TieBreak`] order and deduplicated.
     pub merged: Vec<String>,
     /// Planned merge steps in execution order (1-based positions).
     pub steps: Vec<MergeStep>,
-    /// Strongly connected components of size >= 2, sorted lexicographically.
+    /// Strongly connected components of size >= 2, in [`TieBreak`] order.
     pub cycles: Vec<Vec<String>>,
 }
 
@@ -135,15 +151,50 @@ pub struct MergeOrderPlan {
 /// installed resource set and are omitted from `steps`. Strongly connected
 /// components of size `>= 2` are reported in `cycles`, with internal cycle
 /// edges relaxed so greedy selection proceeds by smallest residual build set,
-/// breaking ties by unit identifier.
+/// breaking ties by unit identifier ([`TieBreak::Id`]).
 pub fn plan_merge_order(
     units: &[MergeUnit],
     extra_edges: &[(String, String)],
     merged: &[String],
 ) -> MergeOrderPlan {
+    plan_merge_order_with(units, extra_edges, merged, TieBreak::Id)
+}
+
+/// [`plan_merge_order`] with a choice of how ties are broken.
+///
+/// When an identifier occurs more than once among the units that are not
+/// merged, its first occurrence counts. With [`TieBreak::InputOrder`], names
+/// in `merged` that belong to no unit come last, sorted as text.
+///
+/// ```
+/// use std::collections::BTreeSet;
+/// use wavesched::merge_order::{plan_merge_order_with, MergeUnit, TieBreak};
+///
+/// let units = ["9", "10"].map(|id| MergeUnit {
+///     id: id.to_string(),
+///     asked: BTreeSet::new(),
+///     builds: BTreeSet::from([format!("module-{id}")]),
+/// });
+/// let first = |tie| plan_merge_order_with(&units, &[], &[], tie).steps[0].unit.clone();
+/// assert_eq!(first(TieBreak::Id), "10");
+/// assert_eq!(first(TieBreak::InputOrder), "9");
+/// ```
+pub fn plan_merge_order_with(
+    units: &[MergeUnit],
+    extra_edges: &[(String, String)],
+    merged: &[String],
+    tie_break: TieBreak,
+) -> MergeOrderPlan {
     let mut merged_ids: Vec<String> = merged.to_vec();
     merged_ids.sort();
     merged_ids.dedup();
+    if tie_break == TieBreak::InputOrder {
+        let mut position: BTreeMap<&str, usize> = BTreeMap::new();
+        for (index, unit) in units.iter().enumerate() {
+            position.entry(unit.id.as_str()).or_insert(index);
+        }
+        merged_ids.sort_by_key(|id| position.get(id.as_str()).copied().unwrap_or(usize::MAX));
+    }
     let merged_set: BTreeSet<&str> = merged_ids.iter().map(String::as_str).collect();
 
     let mut installed: BTreeSet<String> = BTreeSet::new();
@@ -153,13 +204,16 @@ pub fn plan_merge_order(
         }
     }
 
-    let mut by_id: BTreeMap<&str, &MergeUnit> = BTreeMap::new();
-    for unit in units {
-        if !merged_set.contains(unit.id.as_str()) {
-            by_id.entry(unit.id.as_str()).or_insert(unit);
-        }
+    // An index into `active` is a unit's rank: every tie and every list below
+    // compares indices.
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut active: Vec<&MergeUnit> = units
+        .iter()
+        .filter(|unit| !merged_set.contains(unit.id.as_str()) && seen.insert(unit.id.as_str()))
+        .collect();
+    if tie_break == TieBreak::Id {
+        active.sort_by(|a, b| a.id.cmp(&b.id));
     }
-    let active: Vec<&MergeUnit> = by_id.into_values().collect();
     let n = active.len();
 
     let mut idx_of: BTreeMap<&str, usize> = BTreeMap::new();
@@ -210,22 +264,22 @@ pub fn plan_merge_order(
         .map(|targets| targets.into_iter().collect())
         .collect();
 
-    let mut cycles: Vec<Vec<String>> = Vec::new();
+    let mut components: Vec<Vec<usize>> = Vec::new();
     let mut which: BTreeMap<usize, usize> = BTreeMap::new();
     for comp in tarjan_scc(n, &adj) {
         if comp.len() < 2 {
             continue;
         }
-        let cid = cycles.len();
-        let mut ids = Vec::with_capacity(comp.len());
-        for idx in comp {
-            which.insert(idx, cid);
-            ids.push(active[idx].id.clone());
+        for &idx in &comp {
+            which.insert(idx, components.len());
         }
-        ids.sort();
-        cycles.push(ids);
+        components.push(comp);
     }
-    cycles.sort();
+    components.sort();
+    let cycles: Vec<Vec<String>> = components
+        .into_iter()
+        .map(|comp| comp.into_iter().map(|i| active[i].id.clone()).collect())
+        .collect();
 
     let mut open: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
     for (from, targets) in adj.iter().enumerate() {

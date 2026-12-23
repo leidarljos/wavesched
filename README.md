@@ -18,7 +18,7 @@ Deterministic zero-dependency wave, shard, Critical Path Method (CPM), and resou
 | `wave` | Topological dependency wave grouping and multi-order merging |
 | `fence` | Active-holder fencing, disjoint batch planning, and scope fencing |
 | `shard` | Closure sharding with shared-prelude extraction, prerequisite lifting, intra-shard topological ordering, and LPT packing |
-| `merge_order` | Pure-`std` iterative Tarjan SCC and greedy residual-minimizing merge ordering |
+| `merge_order` | Pure-`std` iterative Tarjan SCC and greedy residual-minimizing merge ordering, with ties broken by identifier or by input order |
 | `capacity` | Node CPU/memory/GPU slot arithmetic and effective concurrency clamping |
 | `plan_waves` | Top-level wave orchestrator combining live-hold fencing, CPM, conflict/subtree clustering, unscoped policies, and LPT shard packing |
 
