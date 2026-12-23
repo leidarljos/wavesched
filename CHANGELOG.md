@@ -2,9 +2,9 @@
 
 Versions follow semver at 0.x: a minor bump is a feature, a patch is a fix.
 
-## 0.2.1 (2026-12-23)
+## 0.3.0 (2026-12-23)
 
-### Added
+### Features
 
 - `merge_order::plan_merge_order_with` takes a `merge_order::TieBreak`. `TieBreak::InputOrder` ranks equal units, and lists units in the plan, in the order of the input. Callers whose identifiers are numbers sort their units first and get `9` before `10`. `plan_merge_order` still compares identifiers as text and returns the same plans as in 0.2.0.
 

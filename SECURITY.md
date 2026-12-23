@@ -8,6 +8,7 @@ It performs no filesystem I/O, network I/O, or subprocess execution.
 
 | Version | Supported |
 | --- | --- |
+| 0.3.x | Yes |
 | 0.2.x | Yes |
 | 0.1.x | Yes |
 | main | Yes |
