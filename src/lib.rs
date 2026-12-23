@@ -736,6 +736,7 @@ mod tests {
         assert_serde::<shard::ClosureItem>();
         assert_serde::<shard::Shard>();
         assert_serde::<shard::ShardPlan>();
+        assert_serde::<merge_order::TieBreak>();
         assert_serde::<merge_order::MergeUnit>();
         assert_serde::<merge_order::SavedWork>();
         assert_serde::<merge_order::MergeStep>();
