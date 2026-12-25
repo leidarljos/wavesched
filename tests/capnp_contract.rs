@@ -1,7 +1,7 @@
 //! Contract tests for the optional Cap'n Proto plan input and wave plan.
 //!
-//! `tests/fixtures/<Type>.hex` and `<Type>.segments.hex` are `capnp encode` bodies
-//! of `<Type>.txt`; `scripts/capnp-fixtures.sh` checks and rewrites them.
+//! `tests/fixtures/<Type>[.<case>].hex` and `.segments.hex` are `capnp encode` bodies
+//! of the `.txt` file; `scripts/capnp-fixtures.sh` checks and rewrites them.
 
 #![cfg(feature = "capnp")]
 
@@ -440,6 +440,56 @@ fn capnp_encode_bodies_decode_to_the_fixtures() {
     }
 }
 
+/// `WavePlan.distinct.txt` gives every number its own value and flips the flags of
+/// `WavePlan.txt`, so two fields that trade places or a constant flag fail here.
+#[test]
+fn every_wave_plan_scalar_keeps_its_place() {
+    let plan = WavePlan {
+        waves: vec![PlannedWave {
+            index: 11,
+            shards: vec![PlannedShard {
+                index: 12,
+                ..shard(&["core"], &["crates/core"], 13, [false, true, false])
+            }],
+            total_weight: 14,
+            max_shard_weight: 15,
+        }],
+        waits: Vec::new(),
+        unscoped: Vec::new(),
+        cpm: CpmReport {
+            total_work: 16,
+            makespan: 17,
+            work_span_ratio: 2.5,
+            max_parallelism: 18,
+            waves: vec![ids(&["core"])],
+            critical_path: ids(&["core"]),
+            nodes: vec![CpmNode {
+                id: "core".into(),
+                weight: 19,
+                es: 20,
+                ef: 21,
+                ls: 22,
+                lf: 23,
+                total_float: 24,
+                free_float: 25,
+                critical: false,
+                wave: 26,
+                unblock_count: 27,
+            }],
+            redundant_edges: Vec::new(),
+            has_cycle: false,
+            cycle_nodes: Vec::new(),
+            time_overflow: true,
+        },
+    };
+    let body = hex(include_str!("fixtures/WavePlan.distinct.hex"));
+    assert_eq!(encode_wave_plan(&plan).unwrap(), body);
+    let segmented = hex(include_str!("fixtures/WavePlan.distinct.segments.hex"));
+    for body in [body, segmented] {
+        assert_eq!(decode_wave_plan(&body).unwrap(), plan);
+    }
+}
+
 #[test]
 fn planner_output_round_trips() {
     let input = plan_input();
@@ -471,6 +521,7 @@ fn field_extremes_round_trip_under_every_unscoped_policy() {
     ] {
         let mut input = plan_input();
         input.config.unscoped = policy;
+        input.config.group_subtrees = false;
         input.config.workers = usize::MAX;
         input.items[0].priority = u8::MAX;
         input.items[0].weight = u64::MAX;

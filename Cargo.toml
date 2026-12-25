@@ -11,6 +11,9 @@ readme = "README.md"
 keywords = ["scheduling", "dag", "cpm", "parallelism", "work-stealing"]
 categories = ["algorithms", "development-tools"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = []
 serde = ["dep:serde"]

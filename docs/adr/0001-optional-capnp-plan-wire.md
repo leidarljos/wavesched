@@ -100,10 +100,10 @@ The planner functions stay as they are.
 ## Verification
 
 `capnp compile` accepts `schema/wavesched.capnp`.
-`scripts/capnp-fixtures.sh` checks that each `tests/fixtures/<Type>.hex`
-is the `capnp encode` body of `<Type>.txt`, and that
-`<Type>.segments.hex` is the same message written with
-`--segment-size=8`.
+`scripts/capnp-fixtures.sh` checks that each `.hex` file in
+`tests/fixtures/` is the `capnp encode` body of the `.txt` file with the
+same name, and that the `.segments.hex` file is the same message written
+with `--segment-size=8`.
 `tests/capnp_contract.rs` checks that the encoder writes those bodies
 byte for byte, that both forms decode to the fixture values, and each
 decoding rule above.
