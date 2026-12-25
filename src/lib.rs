@@ -14,6 +14,8 @@
 //! - [`capacity`]: node slot arithmetic and effective concurrency clamping.
 //! - [`plan_waves`]: top-level orchestrator combining live-hold fencing, CPM,
 //!   scope/subtree conflict clustering, and LPT shard packing per wave.
+//! - `wire`: optional Cap'n Proto encoding of the plan input, the wave plan and
+//!   the merge order plan.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
@@ -29,6 +31,8 @@ pub mod merge_order;
 pub mod scope;
 pub mod shard;
 pub mod wave;
+#[cfg(feature = "capnp")]
+pub mod wire;
 
 use crate::scope::{colliding_scopes, ResourceScope};
 
@@ -750,5 +754,9 @@ mod tests {
         assert_serde::<PlannedShard>();
         assert_serde::<PlannedWave>();
         assert_serde::<WavePlan>();
+        #[cfg(feature = "capnp")]
+        assert_serde::<wire::PlanInput>();
+        #[cfg(feature = "capnp")]
+        assert_serde::<wire::WireError>();
     }
 }

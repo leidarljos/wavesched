@@ -7,6 +7,7 @@ Deterministic zero-dependency wave, shard, Critical Path Method (CPM), and resou
 - **Zero required dependencies**: pure Rust standard library with deterministic `BTreeMap`/`BTreeSet` ordering everywhere.
 - **No unsafe code**: `#![forbid(unsafe_code)]`, MSRV 1.85 (edition 2021).
 - **Optional serialization**: enable `--features serde` to derive `serde::Serialize` and `serde::Deserialize` on all public types.
+- **Optional Cap'n Proto**: enable `--features capnp` to encode and decode the plan input, the wave plan and the merge order plan with `schema/wavesched.capnp`.
 
 ## Modules
 
@@ -21,6 +22,7 @@ Deterministic zero-dependency wave, shard, Critical Path Method (CPM), and resou
 | `merge_order` | Pure-`std` iterative Tarjan SCC and greedy residual-minimizing merge ordering, with ties broken by identifier or by input order |
 | `capacity` | Node CPU/memory/GPU slot arithmetic and effective concurrency clamping |
 | `plan_waves` | Top-level wave orchestrator combining live-hold fencing, CPM, conflict/subtree clustering, unscoped policies, and LPT shard packing |
+| `wire` | Cap'n Proto encoding of the plan input, the wave plan and the merge order plan, with the `capnp` feature |
 
 ## Usage
 
