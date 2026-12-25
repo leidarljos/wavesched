@@ -2,6 +2,12 @@
 
 Versions follow semver at 0.x: a minor bump is a feature, a patch is a fix.
 
+## 0.4.0 (2026-12-24)
+
+### Features
+
+- The optional `capnp` feature encodes and decodes the plan input, the wave plan and the merge order plan as Cap'n Proto. `schema/wavesched.capnp` defines PlanInput, WavePlan and MergeOrderPlan. The decoder reads the multi-segment frames that `capnp encode` and the `capnp` crate write. The feature is off by default, and the default build stays `std`-only.
+
 ## 0.3.0 (2026-12-23)
 
 ### Features
