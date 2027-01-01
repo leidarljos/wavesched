@@ -1,0 +1,22 @@
+( schemaVersion = 1,
+  items = [
+    ( id = "core",
+      title = "Update core crate",
+      project = "app",
+      priority = 1,
+      weight = 3,
+      deps = [],
+      scopes = ["crates/core/src/**"],
+      inferredScopes = false ),
+    ( id = "cli",
+      title = "Wire the CLI",
+      project = "app",
+      parent = "core",
+      priority = 2,
+      weight = 5,
+      deps = ["core"],
+      scopes = ["crates/cli", "target:gpu"],
+      inferredScopes = true ) ],
+  liveHolds = [
+    (id = "docs", holder = "seat-2", scopes = ["docs/**"]) ],
+  config = (workers = 2, groupSubtrees = true, unscoped = projectLock) )

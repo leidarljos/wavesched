@@ -1,0 +1,17 @@
+( merged = ["core", "cli"],
+  steps = [
+    ( position = 0,
+      unit = "core",
+      after = [],
+      builds = ["crates/core"],
+      saves = [
+        ( unit = "cli",
+          resources = ["crates/core"] ) ],
+      reason = "unblocks cli" ),
+    ( position = 1,
+      unit = "cli",
+      after = ["core"],
+      builds = ["crates/cli"],
+      saves = [],
+      reason = "last" ) ],
+  cycles = [["loop-a", "loop-b"]] )

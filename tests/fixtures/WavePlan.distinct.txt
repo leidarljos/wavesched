@@ -1,0 +1,50 @@
+(
+  schemaVersion = 1,
+  waves = [
+    (
+      index = 11,
+      shards = [
+        (
+          index = 12,
+          items = ["core"],
+          scopes = ["crates/core"],
+          weight = 13,
+          critical = false,
+          hasInferredScopes = true,
+          hasUnscoped = false
+        )
+      ],
+      totalWeight = 14,
+      maxShardWeight = 15
+    )
+  ],
+  waits = [],
+  cpm = (
+    totalWork = 16,
+    makespan = 17,
+    workSpanRatio = 2.5,
+    maxParallelism = 18,
+    waves = [["core"]],
+    criticalPath = ["core"],
+    nodes = [
+      (
+        id = "core",
+        weight = 19,
+        es = 20,
+        ef = 21,
+        ls = 22,
+        lf = 23,
+        totalFloat = 24,
+        freeFloat = 25,
+        critical = false,
+        wave = 26,
+        unblockCount = 27
+      )
+    ],
+    redundantEdges = [],
+    hasCycle = false,
+    cycleNodes = [],
+    timeOverflow = true
+  ),
+  unscoped = []
+)
